@@ -1,23 +1,10 @@
-import { refreshToken } from "@controllers/auth-controllers/refresh-token.controller"
-import { logout } from "@controllers/auth-controllers/logout.controller"
+import { logout, refreshToken } from "@controllers/auth.controller"
 import { authenticate } from "@middlewares/auth.middleware"
-import express, { NextFunction, Request, Response } from "express"
+import { Router } from "express"
 
-const router = express.Router()
+const router = Router()
 
-router.post("/refresh-token", (req: Request, res: Response) => {
-  refreshToken(req, res)
-})
-
-// Logout route (for both app users and dashboard users)
-router.post(
-  "/logout",
-  (req: Request, res: Response, next: NextFunction) => {
-    authenticate(req, res, next)
-  },
-  (req: Request, res: Response) => {
-    logout(req, res)
-  }
-)
+router.post("/refresh-token", refreshToken)
+router.post("/logout", authenticate, logout)
 
 export default router

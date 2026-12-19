@@ -78,7 +78,7 @@ const swaggerDocument = {
   }
 }
 const swaggerFile = "./swagger.json"
-const apiRouteFile = ["../index.ts"]
+const apiRouteFile = ["../app.ts"]
 generateSwagger(swaggerFile, apiRouteFile, swaggerDocument).then(() => {
   console.log(`Swagger at ${swaggerDocument.host}`)
 })

@@ -1,4 +1,4 @@
-import { deleteFilesFromS3, deleteFilesWrapper } from "@utils/s3.util"
+import { deleteFilesFromS3 } from "@utils/s3.util"
 import mongoose, { Document, Schema } from "mongoose"
 import Blogger from "./blogger.model"
 import Category from "./category.model"
@@ -17,135 +17,62 @@ export interface IRecommendation extends Document {
   restaurant: mongoose.Types.ObjectId
   categories: mongoose.Types.ObjectId[]
   blogger: mongoose.Types.ObjectId
-
   locationsCriteria: LocationsCriteria
-
-  // changed to array of ObjectIds
-  /* CHANGED: now always an array of valid location IDs */
   locations: mongoose.Types.ObjectId[]
 }
 
-const RecommendationSchema: Schema<IRecommendation> =
-  new Schema<IRecommendation>({
-    quote: { type: String, required: true },
-    rating: { type: Number, default: null },
-    blogger: { type: Schema.Types.ObjectId, ref: "Blogger", required: true },
-    restaurant: {
-      type: Schema.Types.ObjectId,
-      ref: "Restaurant",
-      required: true
-    },
-    mealName: { type: String, required: true, unique: true },
-    mealDescription: { type: String },
-    mealImages: [{ type: String, default: [] }],
-    categories: [
-      { type: Schema.Types.ObjectId, ref: "Category", required: true }
-    ],
+const RecommendationSchema = new Schema<IRecommendation>({
+  quote: { type: String, required: true },
+  rating: { type: Number, default: null },
+  blogger: { type: Schema.Types.ObjectId, ref: "Blogger", required: true },
+  restaurant: { type: Schema.Types.ObjectId, ref: "Restaurant", required: true },
+  mealName: { type: String, required: true, unique: true },
+  mealDescription: { type: String },
+  mealImages: [{ type: String, default: [] }],
+  categories: [{ type: Schema.Types.ObjectId, ref: "Category", required: true }],
+  locationsCriteria: {
+    type: String,
+    enum: Object.values(LocationsCriteria),
+    required: true
+  },
+  locations: [{ type: Schema.Types.ObjectId, ref: "Location" }],
+  date: { type: Date, default: Date.now },
+  url: { type: String, required: true }
+})
 
-    /* CHANGED: new field for location criteria */
-    locationsCriteria: {
-      type: String,
-      enum: [
-        LocationsCriteria.ALL_LOCATIONS,
-        LocationsCriteria.SPECIFIC_LOCATIONS
-      ],
-      required: true
-    },
-
-    /* CHANGED: always an array of ObjectIds, referencing Location */
-    locations: [
-      {
-        type: Schema.Types.ObjectId,
-        ref: "Location"
-      }
-    ],
-
-    date: { type: Date, default: Date.now },
-    url: { type: String, required: true }
-  })
-
-const deletedRecommendationsMap = new Map<string, IRecommendation[]>()
-
-// Utility function to remove references
-const removeReferences = async (recommendationIds: string[]) => {
-  await Blogger.updateMany(
-    { recommendations: { $in: recommendationIds } },
-    { $pull: { recommendations: { $in: recommendationIds } } }
-  )
-
-  await Restaurant.updateMany(
-    { recommendations: { $in: recommendationIds } },
-    { $pull: { recommendations: { $in: recommendationIds } } }
-  )
-
-  await Location.updateMany(
-    { recommendations: { $in: recommendationIds } },
-    { $pull: { recommendations: { $in: recommendationIds } } }
-  )
-
-  await Category.updateMany(
-    { recommendations: { $in: recommendationIds } },
-    { $pull: { recommendations: { $in: recommendationIds } } }
-  )
+const cleanUp = async (recommendations: IRecommendation[]) => {
+  if (!recommendations.length) return
+  try {
+    const ids = recommendations.map(recommendation => recommendation._id)
+    const linked = { recommendations: { $in: ids } }
+    const unlink = { $pull: linked }
+    await Promise.all([
+      Blogger.updateMany(linked, unlink),
+      Restaurant.updateMany(linked, unlink),
+      Location.updateMany(linked, unlink),
+      Category.updateMany(linked, unlink)
+    ])
+    await deleteFilesFromS3(
+      recommendations.flatMap(recommendation => recommendation.mealImages),
+      "recommendations"
+    )
+  } catch (error) {
+    console.error("Error cleaning up deleted recommendations:", error)
+  }
 }
 
-// Pre hook for deleteMany
+const pendingDeletes = new WeakMap<object, IRecommendation[]>()
+
 RecommendationSchema.pre("deleteMany", async function () {
-  const recommendations = await this.model.find(this.getFilter())
-  const key = JSON.stringify(this.getFilter())
-  deletedRecommendationsMap.set(key, recommendations)
+  pendingDeletes.set(this, await this.model.find(this.getFilter()))
 })
 
-// Post hook for deleteMany
 RecommendationSchema.post("deleteMany", async function () {
-  try {
-    const filterKey = JSON.stringify(this.getFilter())
-    const recommendations = deletedRecommendationsMap.get(filterKey)
-
-    if (!recommendations || recommendations.length === 0) {
-      console.log("No recommendations found for cleanup.")
-      return
-    }
-
-    const recommendationIds = recommendations.map(rec => rec._id.toString())
-
-    // Remove references and delete images
-    await removeReferences(recommendationIds)
-    await deleteFilesWrapper(recommendations, "mealImages", "recommendations")
-
-    // Clean up the map
-    deletedRecommendationsMap.delete(filterKey)
-  } catch (err) {
-    console.error("Error during post-delete cleanup:", err)
-  }
+  await cleanUp(pendingDeletes.get(this) ?? [])
 })
 
-// Post hook for findOneAndDelete
-RecommendationSchema.post(
-  "findOneAndDelete",
-  async function (doc: IRecommendation) {
-    try {
-      if (!doc) {
-        console.error("No recommendation document found for post-delete hook.")
-        return
-      }
+RecommendationSchema.post("findOneAndDelete", async function (recommendation: IRecommendation | null) {
+  if (recommendation) await cleanUp([recommendation])
+})
 
-      const recommendationId = doc._id.toString()
-
-      // Remove references and delete images
-      await removeReferences([recommendationId])
-      await deleteFilesWrapper([doc], 'mealImages', 'recommendations')
-
-      console.log(`Cleanup complete for recommendation: ${recommendationId}`)
-    } catch (err) {
-      console.error("Error during recommendation post-delete cleanup:", err)
-    }
-  }
-)
-
-
-
-export default mongoose.model<IRecommendation>(
-  "Recommendation",
-  RecommendationSchema
-)
+export default mongoose.model<IRecommendation>("Recommendation", RecommendationSchema)

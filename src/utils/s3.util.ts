@@ -1,233 +1,92 @@
 import {
-  S3Client,
-  PutObjectCommand,
   DeleteObjectCommand,
-  GetObjectCommand
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client
 } from "@aws-sdk/client-s3"
 import multer from "multer"
-import path from "node:path"
 import crypto from "node:crypto"
+import path from "node:path"
 
-// Initialize AWS S3 Client
+const region = process.env.AWS_REGION || "us-east-1"
+const bucket = process.env.S3_BUCKET_NAME!
+
 const s3Client = new S3Client({
-  region: process.env.AWS_REGION || "us-east-1",
+  region,
   credentials: {
     accessKeyId: process.env.AWS_ACCESS_KEY_ID!,
     secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!
   }
 })
 
-// Specify the bucket name
-const BUCKET_NAME = process.env.S3_BUCKET_NAME!
-
-// Configure multer for file uploads
 export const upload = multer({
-  storage: multer.memoryStorage(), // Store file in memory before uploading to S3
-  limits: { fileSize: 5 * 1024 * 1024 } // Limit file size to 5MB
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 }
 })
 
-// Function to upload file to AWS S3 (generic)
-export const uploadFileToS3 = async (
-  file: Express.Multer.File,
-  folder: string
-): Promise<string> => {
+const keyFromUrl = (url: string, folder: string) => `${folder}/${path.basename(url)}`
+
+export const uploadFileToS3 = async (file: Express.Multer.File, folder: string) => {
+  const key = `${folder}/${Date.now()}_${file.originalname}`
+  await s3Client.send(
+    new PutObjectCommand({ Bucket: bucket, Key: key, Body: file.buffer, ContentType: file.mimetype })
+  )
+  return `https://${bucket}.s3.${region}.amazonaws.com/${key}`
+}
+
+export const uploadFilesToS3 = (files: Express.Multer.File[], folder: string) =>
+  Promise.all(files.map(file => uploadFileToS3(file, folder)))
+
+export const deleteFileFromS3 = async (url: string, folder: string) => {
+  await s3Client.send(new DeleteObjectCommand({ Bucket: bucket, Key: keyFromUrl(url, folder) }))
+}
+
+export const deleteFilesFromS3 = (urls: string[], folder: string) =>
+  Promise.all(urls.map(url => deleteFileFromS3(url, folder)))
+
+const md5 = (buffer: Buffer) => crypto.createHash("md5").update(buffer).digest("hex")
+
+const isSameFile = async (file: Express.Multer.File, url: string, folder: string) => {
   try {
-    const fileName = `${folder}/${Date.now()}_${file.originalname}`
-    
-    const command = new PutObjectCommand({
-      Bucket: BUCKET_NAME,
-      Key: fileName,
-      Body: file.buffer,
-      ContentType: file.mimetype
-    })
-
-    await s3Client.send(command)
-
-    // Construct the public URL
-    const publicUrl = `https://${BUCKET_NAME}.s3.${process.env.AWS_REGION || "us-east-1"}.amazonaws.com/${fileName}`
-    return publicUrl
+    const { Body } = await s3Client.send(
+      new GetObjectCommand({ Bucket: bucket, Key: keyFromUrl(url, folder) })
+    )
+    const stored = Buffer.from(await Body!.transformToByteArray())
+    return md5(stored) === md5(file.buffer)
   } catch (error) {
-    console.error("Error uploading file to S3:", error)
-    throw error
-  }
-}
-
-// Function to upload multiple files to AWS S3 (generic)
-export const uploadFilesToS3 = async (
-  files: Express.Multer.File[],
-  folder: string
-): Promise<string[]> => {
-  try {
-    const uploadPromises = files.map(file => {
-      return uploadFileToS3(file, folder)
-    })
-    const uploadedFileUrls = await Promise.all(uploadPromises)
-    return uploadedFileUrls
-  } catch (err) {
-    throw err
-  }
-}
-
-// Function to delete a file from AWS S3
-export const deleteFileFromS3 = async (filePath: string): Promise<void> => {
-  try {
-    const command = new DeleteObjectCommand({
-      Bucket: BUCKET_NAME,
-      Key: filePath
-    })
-
-    await s3Client.send(command)
-  } catch (error) {
-    console.error("Error deleting file from S3:", error)
-    throw error
-  }
-}
-
-// Function to delete multiple files from AWS S3
-export const deleteFilesFromS3 = async (
-  files: string[],
-  storageFolderName: string
-): Promise<void[]> => {
-  try {
-    const deletePromises = files.map(file => {
-      const oldFileName = path.basename(file)
-      return deleteFileFromS3(`${storageFolderName}/${oldFileName}`)
-    })
-    return await Promise.all(deletePromises)
-  } catch (err) {
-    throw err
-  }
-}
-
-const getFileNameFromUrl = (url: string) => url.split("/").pop()
-
-export const deleteFilesWrapper = async <T>(
-  entities: T[],
-  mediaKey: keyof T,
-  storageFolderName: string
-) => {
-  for (const entity of entities) {
-    console.log({ entity })
-    if (entity[mediaKey]) {
-      console.log({ mediaKey })
-      if (Array.isArray(entity[mediaKey])) {
-        console.log("array")
-        const fileNames = entity[mediaKey]
-          .map((file: string) => getFileNameFromUrl(file))
-          .filter((fileName): fileName is string => fileName !== undefined)
-        await deleteFilesFromS3(fileNames, storageFolderName)
-      } else {
-        const fileName = getFileNameFromUrl(entity[mediaKey] as string)
-        console.log({ fileName })
-        await deleteFileFromS3(`${storageFolderName}/${fileName}`)
-      }
-    }
-  }
-}
-
-// Function to get file from S3
-export const getFileFromS3 = async (filePath: string): Promise<Buffer> => {
-  try {
-    const command = new GetObjectCommand({
-      Bucket: BUCKET_NAME,
-      Key: filePath
-    })
-
-    const response = await s3Client.send(command)
-    const chunks: Uint8Array[] = []
-
-    if (response.Body) {
-      for await (const chunk of response.Body as any) {
-        chunks.push(chunk)
-      }
-    }
-
-    return Buffer.concat(chunks)
-  } catch (error) {
-    console.error("Error getting file from S3:", error)
-    throw error
-  }
-}
-
-// Function to calculate MD5 hash of a buffer
-const calculateFileHash = (buffer: Buffer): string => {
-  return crypto.createHash("md5").update(buffer).digest("hex")
-}
-
-// Function to check if uploaded file is the same as existing file in S3
-export const isFileSameAsS3 = async (
-  uploadedFile: Express.Multer.File,
-  s3FilePath: string
-): Promise<boolean> => {
-  try {
-    // Get file from S3
-    const s3FileBuffer = await getFileFromS3(s3FilePath)
-
-    // Calculate hashes
-    const uploadedFileHash = calculateFileHash(uploadedFile.buffer)
-    const s3FileHash = calculateFileHash(s3FileBuffer)
-
-    // Compare hashes
-    return uploadedFileHash === s3FileHash
-  } catch (error) {
-    // If file doesn't exist in S3 or error occurs, consider them different
-    console.error("Error comparing files:", error)
+    console.error("Error comparing file with S3:", error)
     return false
   }
 }
 
-// Function to find matching files between uploaded files and existing S3 files
-// Returns an object with:
-// - filesToKeep: existing S3 file URLs that match uploaded files
-// - filesToUpload: new files that don't match any existing file
-// - filesToDelete: existing S3 files that don't match any uploaded file
-export const compareMultipleFilesWithS3 = async (
-  uploadedFiles: Express.Multer.File[],
-  existingS3FileUrls: string[],
-  s3Folder: string
-): Promise<{
-  filesToKeep: string[]
-  filesToUpload: Express.Multer.File[]
-  filesToDelete: string[]
-}> => {
-  const filesToKeep: string[] = []
-  const filesToUpload: Express.Multer.File[] = []
-  const matchedExistingFiles = new Set<string>()
+export const replaceImage = async (
+  file: Express.Multer.File | undefined,
+  currentUrl: string | undefined,
+  folder: string
+) => {
+  if (file && currentUrl && (await isSameFile(file, currentUrl, folder))) return currentUrl
+  if (currentUrl) await deleteFileFromS3(currentUrl, folder)
+  return file ? uploadFileToS3(file, folder) : ""
+}
 
-  // For each uploaded file, check if it matches any existing file
-  for (const uploadedFile of uploadedFiles) {
-    let matched = false
-    for (const existingUrl of existingS3FileUrls) {
-      if (matchedExistingFiles.has(existingUrl)) {
-        continue // This existing file already matched another uploaded file
-      }
-
-      const existingFileName = path.basename(existingUrl)
-      const s3FilePath = `${s3Folder}/${existingFileName}`
-      const isSame = await isFileSameAsS3(uploadedFile, s3FilePath)
-
-      if (isSame) {
-        filesToKeep.push(existingUrl)
-        matchedExistingFiles.add(existingUrl)
-        matched = true
+export const replaceImages = async (
+  files: Express.Multer.File[],
+  currentUrls: string[],
+  folder: string
+) => {
+  const kept: string[] = []
+  const toUpload: Express.Multer.File[] = []
+  for (const file of files) {
+    let match: string | undefined
+    for (const url of currentUrls) {
+      if (!kept.includes(url) && (await isSameFile(file, url, folder))) {
+        match = url
         break
       }
     }
-
-    // If no match found, this is a new file to upload
-    if (!matched) {
-      filesToUpload.push(uploadedFile)
-    }
+    if (match) kept.push(match)
+    else toUpload.push(file)
   }
-
-  // Find existing files that weren't matched (to be deleted)
-  const filesToDelete = existingS3FileUrls.filter(
-    url => !matchedExistingFiles.has(url)
-  )
-
-  return {
-    filesToKeep,
-    filesToUpload,
-    filesToDelete
-  }
+  await deleteFilesFromS3(currentUrls.filter(url => !kept.includes(url)), folder)
+  return [...kept, ...(await uploadFilesToS3(toUpload, folder))]
 }

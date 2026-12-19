@@ -1,61 +1,33 @@
-import Recommendation from "@models/recommendation.model"
 import { deleteFileFromS3 } from "@utils/s3.util"
-import mongoose, { CallbackError, Document, Schema } from "mongoose"
-import path from "path"
+import mongoose, { Document, Schema } from "mongoose"
+import Recommendation from "./recommendation.model"
 
 export interface IBlogger extends Document {
   name: string
   bio: string
   image: string
-  // TODO: platform should be enum
   socialLinks: { platform: string; url: string }[]
   recommendations: mongoose.Types.ObjectId[]
   followers: mongoose.Types.ObjectId[]
 }
 
-const BloggerSchema: Schema = new Schema({
+const BloggerSchema = new Schema<IBlogger>({
   name: { type: String, required: true, unique: true },
   bio: { type: String, required: true },
-  image: { type: String }, // URL to blogger's image
-  socialLinks: [
-    {
-      platform: { type: String },
-      url: { type: String }
-    }
-  ],
-  recommendations: [{ type: Schema.Types.ObjectId, ref: "Recommendation" }], // Many recommendations
-  // TODO: ref is User or AppUser?
-  followers: [{ type: Schema.Types.ObjectId, ref: "AppUser" }] // Many followers
+  image: { type: String },
+  socialLinks: [{ platform: { type: String }, url: { type: String } }],
+  recommendations: [{ type: Schema.Types.ObjectId, ref: "Recommendation" }],
+  followers: [{ type: Schema.Types.ObjectId, ref: "AppUser" }]
 })
 
-// Post hook to handle cleanup after blogger deletion
-BloggerSchema.post(
-  ["findOneAndDelete", "deleteMany"],
-  async function (doc: IBlogger) {
-    try {
-      const bloggers: IBlogger[] = doc
-        ? [doc]
-        : await this.model.find(this.getFilter())
-
-      // Loop through each blogger and handle deletions
-      for (const blogger of bloggers) {
-        // 1. Delete blogger's image from S3
-        if (blogger.image) {
-          const oldImageFileName = path.basename(blogger.image)
-          await deleteFileFromS3(`bloggers/${oldImageFileName}`)
-        }
-
-        // 2. Find and delete all recommendations associated with the blogger
-        const recommendationIds = blogger.recommendations.map(id =>
-          id.toString()
-        )
-        await Recommendation.deleteMany({ _id: { $in: recommendationIds } })
-        // This will trigger any post hooks on the Recommendation model for further cleanup.
-      }
-    } catch (err) {
-      console.error("Error during blogger post-delete cleanup:", err)
-    }
+BloggerSchema.post("findOneAndDelete", async function (blogger: IBlogger | null) {
+  if (!blogger) return
+  try {
+    if (blogger.image) await deleteFileFromS3(blogger.image, "bloggers")
+    await Recommendation.deleteMany({ _id: { $in: blogger.recommendations } })
+  } catch (error) {
+    console.error("Error cleaning up deleted blogger:", error)
   }
-)
+})
 
 export default mongoose.model<IBlogger>("Blogger", BloggerSchema)

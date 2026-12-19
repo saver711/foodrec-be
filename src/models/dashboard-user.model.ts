@@ -6,21 +6,23 @@ export interface IDashboardUser extends Document {
   email: string
   password: string
   role: DashboardUserRole
-  userId?: string // Comes from the access token
 }
 
-const DashboardUserSchema: Schema = new Schema({
-  name: { type: String, required: true },
-  email: { type: String, required: true, unique: true },
-  password: { type: String, required: true },
-  role: {
-    type: String,
-    enum: DASHBOARD_ROLES_SET,
-    required: true // Role must be passed from frontend
+const DashboardUserSchema = new Schema<IDashboardUser>(
+  {
+    name: { type: String, required: true },
+    email: { type: String, required: true, unique: true },
+    password: { type: String, required: true },
+    role: { type: String, enum: DASHBOARD_ROLES_SET, required: true }
+  },
+  {
+    toJSON: {
+      transform: (_doc, user) => {
+        delete user.password
+        return user
+      }
+    }
   }
-})
-
-export default mongoose.model<IDashboardUser>(
-  "DashboardUser",
-  DashboardUserSchema
 )
+
+export default mongoose.model<IDashboardUser>("DashboardUser", DashboardUserSchema)

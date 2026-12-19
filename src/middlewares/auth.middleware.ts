@@ -2,76 +2,37 @@ import { ErrorCode } from "@models/api/error-code.enum"
 import AppUser from "@models/app-user.model"
 import DashboardUser from "@models/dashboard-user.model"
 import { UserRole } from "@models/user-role.enum"
-import { NextFunction, Request, Response } from "express"
+import { asyncHandler } from "@utils/async-handler.util"
+import { HttpError } from "@utils/http-error.util"
+import { getBearerToken, getCookie } from "@utils/request.util"
+import { RequestHandler } from "express"
 import jwt from "jsonwebtoken"
 
-// Middleware to check if the user is authenticated
-export const authenticate = (
-  req: Request,
-  res: Response,
-  next: NextFunction
-) => {
-  const tokenFromAuthHeader = req.header("Authorization")?.split(" ")[1] // Bearer token // Temp for Postman
-
-  const cookies = req.headers.cookie?.split(";").reduce((acc: any, cookie) => {
-    const [key, value] = cookie.trim().split("=")
-    acc[key] = value
-    return acc
-  }, {})
-  const tokenFromCookies = cookies?.accessToken
-  const token = tokenFromAuthHeader || tokenFromCookies
+export const authenticate: RequestHandler = (req, res, next) => {
+  const token = getBearerToken(req) || getCookie(req, "accessToken")
   if (!token) {
-    return res.status(401).json({
-      message: "No token, authorization denied",
-      errorCode: ErrorCode.NO_TOKEN_PROVIDED
-    })
+    throw new HttpError(401, "No token, authorization denied", ErrorCode.NO_TOKEN_PROVIDED)
   }
-
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET!) as any
-    req.user = decoded
-    next()
+    req.user = jwt.verify(token, process.env.JWT_SECRET!) as { userId: string }
   } catch (error) {
-    return res.status(401).json({
-      message: "Token is not valid",
-      error,
-      errorCode: ErrorCode.INVALID_TOKEN
-    })
+    throw new HttpError(401, "Token is not valid", ErrorCode.INVALID_TOKEN, { error })
   }
+  next()
 }
 
-// Middleware for authorizing roles and checking verification status
-export const authorizeUser = (roles: UserRole[]) => {
-  return async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const dashboardUser = await DashboardUser.findById(req.user?.userId)
-      const appUser = await AppUser.findById(req.user?.userId)
-
-      const user = dashboardUser || appUser
-
-      // Check if the user exists and is one of the allowed roles
-      if (!user || !roles.includes(user.role as UserRole)) {
-        return res.status(403).json({
-          message: "Access denied",
-          errorCode: ErrorCode.ACCESS_DENIED
-        })
-      }
-
-      // If the user is an app user, ensure they are verified
-      if (appUser && !appUser.isVerified) {
-        return res.status(403).json({
-          message: "User is not verified",
-          errorCode: ErrorCode.USER_NOT_VERIFIED
-        })
-      }
-
-      // Proceed to the next middleware if all checks pass
-      next()
-    } catch (error) {
-      return res.status(500).json({
-        message: "Server error during authorization",
-        error
-      })
+export const authorizeUser = (roles: UserRole[]) =>
+  asyncHandler(async (req, res, next) => {
+    const [dashboardUser, appUser] = await Promise.all([
+      DashboardUser.findById(req.user!.userId),
+      AppUser.findById(req.user!.userId)
+    ])
+    const user = dashboardUser || appUser
+    if (!user || !roles.includes(user.role as UserRole)) {
+      throw new HttpError(403, "Access denied", ErrorCode.ACCESS_DENIED)
     }
-  }
-}
+    if (appUser && !appUser.isVerified) {
+      throw new HttpError(403, "User is not verified", ErrorCode.USER_NOT_VERIFIED)
+    }
+    next()
+  })

@@ -1,10 +1,7 @@
-import Location from "@models/location.model"
-import Recommendation from "@models/recommendation.model"
-import { deleteFileFromS3, deleteFilesWrapper } from "@utils/s3.util"
+import { deleteFileFromS3 } from "@utils/s3.util"
 import mongoose, { Document, Schema } from "mongoose"
-import path from "path"
-import Restaurant from "./restaurant.model"
-
+import Location from "./location.model"
+import Recommendation from "./recommendation.model"
 
 export interface IRestaurant extends Document {
   name: string
@@ -13,113 +10,37 @@ export interface IRestaurant extends Document {
   locations: mongoose.Types.ObjectId[]
 }
 
-const RestaurantSchema: Schema = new Schema({
+const RestaurantSchema = new Schema<IRestaurant>({
   name: { type: String, required: true },
-  logo: { type: String }, // URL to restaurant's logo
-  recommendations: [{ type: Schema.Types.ObjectId, ref: "Recommendation" }], // Restaurant has many recommendations
-  locations: [{ type: Schema.Types.ObjectId, ref: "Location" }] // Restaurant has many locations
+  logo: { type: String },
+  recommendations: [{ type: Schema.Types.ObjectId, ref: "Recommendation" }],
+  locations: [{ type: Schema.Types.ObjectId, ref: "Location" }]
 })
 
-// Post hook to handle cleanup after restaurant deletion
-RestaurantSchema.post(
-  ["findOneAndDelete", "deleteMany"],
-  async function (doc: IRestaurant) {
-    try {
-      const restaurants: IRestaurant[] = doc
-        ? [doc]
-        : await this.model.find(this.getFilter())
-
-      // Loop through each restaurant and handle deletions
-      for (const restaurant of restaurants) {
-        // 1. Delete restaurant's logo from S3
-        if (restaurant.logo) {
-          const oldLogoFileName = path.basename(restaurant.logo)
-          await deleteFileFromS3(`restaurants/${oldLogoFileName}`)
-        }
-
-        // 2. Delete associated locations
-        await Location.deleteMany({ restaurant: restaurant._id })
-
-        // 3. Delete all recommendations associated with the restaurant
-        await Recommendation.deleteMany({ restaurant: restaurant._id })
-      }
-    } catch (err) {
-      console.error("Error during restaurant post-delete cleanup:", err)
+const cleanUp = async (restaurants: IRestaurant[]) => {
+  try {
+    for (const restaurant of restaurants) {
+      if (restaurant.logo) await deleteFileFromS3(restaurant.logo, "restaurants")
+      await Location.deleteMany({ restaurant: restaurant._id })
+      await Recommendation.deleteMany({ restaurant: restaurant._id })
     }
+  } catch (error) {
+    console.error("Error cleaning up deleted restaurants:", error)
   }
-)
-
-const deletedRestaurantsMap = new Map<string, IRestaurant[]>()
-
-// Utility function to remove references
-const removeReferences = async (restaurantsIds: string[]) => {
-  // Clear locations array from restaurants (locations are managed separately)
-  await Restaurant.updateMany(
-    { _id: { $in: restaurantsIds } },
-    { $set: { locations: [] } }
-  )
-
-  // Note: Recommendations are deleted via cascade in the post hook, not here
-  // This function is for cleanup before the actual deletion
 }
 
-// Pre hook for deleteMany
+const pendingDeletes = new WeakMap<object, IRestaurant[]>()
+
 RestaurantSchema.pre("deleteMany", async function () {
-  const restaurants = await this.model.find(this.getFilter())
-  const key = JSON.stringify(this.getFilter())
-  deletedRestaurantsMap.set(key, restaurants)
+  pendingDeletes.set(this, await this.model.find(this.getFilter()))
 })
 
-// Post hook for deleteMany
 RestaurantSchema.post("deleteMany", async function () {
-  try {
-    const filterKey = JSON.stringify(this.getFilter())
-    const restaurants = deletedRestaurantsMap.get(filterKey)
-
-    if (!restaurants || restaurants.length === 0) {
-      console.log("No restaurants found for cleanup.")
-      return
-    }
-
-    const restaurantIds = restaurants.map(rec => rec._id.toString())
-
-    // Remove references and delete images
-    await removeReferences(restaurantIds)
-    await deleteFilesWrapper(restaurants, "logo", "restaurants")
-
-    // Clean up the map
-    deletedRestaurantsMap.delete(filterKey)
-  } catch (err) {
-    console.error("Error during post-delete cleanup:", err)
-  }
+  await cleanUp(pendingDeletes.get(this) ?? [])
 })
 
-// Post hook for findOneAndDelete
-RestaurantSchema.post(
-  "findOneAndDelete",
-  async function (doc: IRestaurant) {
-    try {
-      if (!doc) {
-        console.error("No restaurant document found for post-delete hook.")
-        return
-      }
-
-      const restaurantId = doc._id.toString()
-
-      // Remove references and delete images
-      console.log({restaurantId, doc})
-      await removeReferences([restaurantId])
-      await deleteFilesWrapper([doc], 'logo', 'restaurants')
-
-      console.log(`Cleanup complete for restaurant: ${restaurantId}`)
-    } catch (err) {
-      console.error("Error during restaurant post-delete cleanup:", err)
-    }
-  }
-)
-
-
-
-
+RestaurantSchema.post("findOneAndDelete", async function (restaurant: IRestaurant | null) {
+  if (restaurant) await cleanUp([restaurant])
+})
 
 export default mongoose.model<IRestaurant>("Restaurant", RestaurantSchema)
