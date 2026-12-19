@@ -9,7 +9,8 @@
     "start": "ts-node --transpile-only -r tsconfig-paths/register src/index.ts",
     "swagger-autogen": "ts-node -r tsconfig-paths/register src/docs/swagger.ts",
     "seed:super-admin": "ts-node --transpile-only -r tsconfig-paths/register src/scripts/seed-super-admin.ts",
-    "typecheck": "tsc --noEmit"
+    "seed:sample-data": "ts-node --transpile-only -r tsconfig-paths/register src/scripts/seed-sample-data.ts",
+    "typecheck":"tsc --noEmit"
   },
   "keywords": [],
   "author": "",
