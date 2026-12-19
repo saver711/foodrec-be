@@ -26,7 +26,10 @@ export const upload = multer({
 
 const keyFromUrl = (url: string, folder: string) => `${folder}/${path.basename(url)}`
 
-export const uploadFileToS3 = async (file: Express.Multer.File, folder: string) => {
+export const uploadFileToS3 = async (
+  file: Pick<Express.Multer.File, "buffer" | "originalname" | "mimetype">,
+  folder: string
+) => {
   const key = `${folder}/${Date.now()}_${file.originalname}`
   await s3Client.send(
     new PutObjectCommand({ Bucket: bucket, Key: key, Body: file.buffer, ContentType: file.mimetype })
