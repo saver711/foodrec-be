@@ -1,5 +1,6 @@
 import { errorHandler, notFound } from "@middlewares/error.middleware"
 import appUserRoutes from "@routes/app-user-management.routes"
+import assistantRoutes from "@routes/assistant.routes"
 import authRoutes from "@routes/auth.routes"
 import bloggerRoutes from "@routes/blogger.routes"
 import categoryRoutes from "@routes/category.routes"
@@ -26,6 +27,7 @@ app.use("/api/restaurants", restaurantRoutes)
 app.use("/api/locations", locationRoutes)
 app.use("/api/recommendations", recommendationRoutes)
 app.use("/api/categories", categoryRoutes)
+app.use("/api/assistant", assistantRoutes)
 
 app.use(notFound)
 app.use(errorHandler)
