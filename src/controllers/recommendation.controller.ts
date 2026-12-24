@@ -1,6 +1,7 @@
 import { ErrorCode } from "@models/api/error-code.enum"
 import Blogger from "@models/blogger.model"
 import Category from "@models/category.model"
+import Dish from "@models/dish.model"
 import Location from "@models/location.model"
 import { LocationsCriteria } from "@models/locations/locations-criteria.enum"
 import Recommendation from "@models/recommendation.model"
@@ -15,6 +16,44 @@ import { MAX_RATING, MIN_RATING } from "src/consts/min-max-rating"
 // Multipart forms send repeated fields as arrays, so the rating arrives as ["8"].
 const firstValue = (value: unknown) => (Array.isArray(value) ? value[0] : value)
 
+const requireDishes = async (dishesIds: string | string[]) => {
+  const ids = [...new Set([dishesIds].flat().filter(Boolean))]
+  if ((await Dish.countDocuments({ _id: { $in: ids } })) !== ids.length) {
+    throw new HttpError(404, "One or more dishes not found", ErrorCode.DISH_NOT_FOUND)
+  }
+  return ids
+}
+
+const requireSpecificLocations = async (
+  locationsCriteria: LocationsCriteria,
+  locations: unknown,
+  restaurantId: string
+): Promise<Types.ObjectId[]> => {
+  if (!Object.values(LocationsCriteria).includes(locationsCriteria)) {
+    throw new HttpError(400, "locationsCriteria is required", ErrorCode.LOCATIONS_REQUIRED)
+  }
+  if (locationsCriteria === LocationsCriteria.ALL_LOCATIONS) return []
+  if (!Array.isArray(locations) || !locations.length) {
+    throw new HttpError(400, "Must provide a non-empty array of location IDs", ErrorCode.LOCATIONS_REQUIRED)
+  }
+  const locationIds = locations.map((id: string) => new Types.ObjectId(id))
+  const found = await Location.countDocuments({ _id: { $in: locationIds }, restaurant: restaurantId })
+  if (found !== locationIds.length) {
+    throw new HttpError(
+      404,
+      "One or more provided locations not found or don't belong to the specified restaurant",
+      ErrorCode.INVALID_LOCATIONS
+    )
+  }
+  return locationIds
+}
+
+const servingLocationsFilter = (
+  locationsCriteria: LocationsCriteria,
+  locationIds: Types.ObjectId[],
+  restaurantId: string
+) => (locationsCriteria === LocationsCriteria.ALL_LOCATIONS ? { restaurant: restaurantId } : { _id: { $in: locationIds } })
+
 export const createRecommendation = asyncHandler(async (req, res) => {
   const {
     locationsCriteria,
@@ -27,6 +66,7 @@ export const createRecommendation = asyncHandler(async (req, res) => {
     date,
     bloggerId,
     categoriesIds,
+    dishesIds = [],
     restaurantId
   } = req.body
   const files = (req.files as Express.Multer.File[] | undefined) ?? []
@@ -41,9 +81,6 @@ export const createRecommendation = asyncHandler(async (req, res) => {
   if (!categoriesIds) {
     throw new HttpError(404, "Specify Categories", ErrorCode.CATEGORIES_REQUIRED)
   }
-  if (!Object.values(LocationsCriteria).includes(locationsCriteria)) {
-    throw new HttpError(400, "locationsCriteria is required", ErrorCode.LOCATIONS_REQUIRED)
-  }
   if (!(await Blogger.exists({ _id: bloggerId }))) {
     throw new HttpError(404, "Blogger not found", ErrorCode.BLOGGER_NOT_FOUND)
   }
@@ -51,21 +88,7 @@ export const createRecommendation = asyncHandler(async (req, res) => {
     throw new HttpError(404, "Restaurant not found", ErrorCode.RESTAURANT_NOT_FOUND)
   }
 
-  let locationIds: Types.ObjectId[] = []
-  if (locationsCriteria === LocationsCriteria.SPECIFIC_LOCATIONS) {
-    if (!Array.isArray(locations) || !locations.length) {
-      throw new HttpError(400, "Must provide a non-empty array of location IDs", ErrorCode.LOCATIONS_REQUIRED)
-    }
-    locationIds = locations.map((id: string) => new Types.ObjectId(id))
-    const found = await Location.countDocuments({ _id: { $in: locationIds }, restaurant: restaurantId })
-    if (found !== locationIds.length) {
-      throw new HttpError(
-        404,
-        "One or more provided locations not found or don't belong to the specified restaurant",
-        ErrorCode.INVALID_LOCATIONS
-      )
-    }
-  }
+  const locationIds = await requireSpecificLocations(locationsCriteria, locations, restaurantId)
 
   if (await Recommendation.exists({ restaurant: restaurantId, blogger: bloggerId, mealName })) {
     throw new HttpError(
@@ -78,6 +101,8 @@ export const createRecommendation = asyncHandler(async (req, res) => {
     throw new HttpError(404, "One or more categories not found", ErrorCode.CATEGORY_NOT_FOUND)
   }
 
+  const dishes = await requireDishes(dishesIds)
+
   const recommendation = await Recommendation.create({
     blogger: bloggerId,
     quote,
@@ -89,6 +114,7 @@ export const createRecommendation = asyncHandler(async (req, res) => {
     mealImages: await uploadFilesToS3(files, "recommendations"),
     restaurant: restaurantId,
     categories: categoriesIds,
+    dishes,
     locationsCriteria,
     locations: locationIds
   })
@@ -98,12 +124,7 @@ export const createRecommendation = asyncHandler(async (req, res) => {
     Restaurant.updateOne({ _id: restaurantId }, link),
     Blogger.updateOne({ _id: bloggerId }, link),
     Category.updateMany({ _id: { $in: categoriesIds } }, link),
-    Location.updateMany(
-      locationsCriteria === LocationsCriteria.ALL_LOCATIONS
-        ? { restaurant: restaurantId }
-        : { _id: { $in: locationIds }, restaurant: restaurantId },
-      link
-    )
+    Location.updateMany(servingLocationsFilter(locationsCriteria, locationIds, restaurantId), link)
   ])
 
   res.status(201).json({ message: "Recommendation created successfully", data: recommendation })
@@ -162,8 +183,9 @@ export const getAllRecommendations = asyncHandler(async (req, res) => {
       {
         $lookup: {
           from: "recommendations",
-          let: { restaurantId: "$restaurant._id" },
-          pipeline: [{ $match: { $expr: { $eq: ["$restaurant", "$$restaurantId"] } } }, { $match: filter }],
+          localField: "recommendations",
+          foreignField: "_id",
+          pipeline: [{ $match: filter }],
           as: "recommendations"
         }
       },
@@ -223,8 +245,8 @@ export const updateRecommendation = asyncHandler(async (req, res) => {
     mealName,
     mealDescription,
     categoriesIds,
+    dishesIds,
     restaurantId,
-    locationsCriteria,
     locations
   } = req.body
   const files = (req.files as Express.Multer.File[] | undefined) ?? []
@@ -233,7 +255,26 @@ export const updateRecommendation = asyncHandler(async (req, res) => {
   if (!recommendation) {
     throw new HttpError(404, "Recommendation not found", ErrorCode.RECOMMENDATION_NOT_FOUND)
   }
-  const oldRestaurantId = recommendation.restaurant
+  if (
+    await Recommendation.exists({
+      _id: { $ne: recommendation._id },
+      restaurant: restaurantId,
+      blogger: bloggerId,
+      mealName
+    })
+  ) {
+    throw new HttpError(
+      400,
+      "A recommendation for this meal by this blogger already exists",
+      ErrorCode.RECOMMENDATION_ALREADY_EXISTS
+    )
+  }
+  const locationsCriteria = req.body.locationsCriteria || recommendation.locationsCriteria
+  const changesLocations =
+    req.body.locationsCriteria || locations || String(recommendation.restaurant) !== String(restaurantId)
+  const locationIds = changesLocations
+    ? await requireSpecificLocations(locationsCriteria, locations, restaurantId)
+    : recommendation.locations
 
   const ratingValue = firstValue(rating)
   recommendation.set({
@@ -246,19 +287,17 @@ export const updateRecommendation = asyncHandler(async (req, res) => {
     mealDescription,
     categories: categoriesIds.map((id: string) => new Types.ObjectId(id)),
     restaurant: new Types.ObjectId(restaurantId),
+    ...(dishesIds !== undefined && { dishes: await requireDishes(dishesIds) }),
+    locationsCriteria,
+    locations: locationIds,
     mealImages: await replaceImages(files, recommendation.mealImages, "recommendations")
   })
   await recommendation.save()
 
-  const unlink = { $pull: { recommendations: recommendation._id } }
-  const link = { $push: { recommendations: recommendation._id } }
-  if (locationsCriteria === LocationsCriteria.ALL_LOCATIONS) {
-    await Location.updateMany({ restaurant: oldRestaurantId }, unlink)
-    await Location.updateMany({ restaurant: restaurantId }, link)
-  } else {
-    const locationIds = Array.isArray(locations) ? locations.map((id: string) => new Types.ObjectId(id)) : []
-    await Location.updateMany({ recommendations: recommendation._id }, unlink)
-    await Location.updateMany({ _id: { $in: locationIds } }, link)
+  if (changesLocations) {
+    const linked = { recommendations: recommendation._id }
+    await Location.updateMany(linked, { $pull: linked })
+    await Location.updateMany(servingLocationsFilter(locationsCriteria, locationIds, restaurantId), { $push: linked })
   }
 
   res.json({ data: recommendation, message: "Recommendation updated successfully" })

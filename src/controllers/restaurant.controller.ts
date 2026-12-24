@@ -1,5 +1,6 @@
 import { ErrorCode } from "@models/api/error-code.enum"
 import Location from "@models/location.model"
+import { LocationsCriteria } from "@models/locations/locations-criteria.enum"
 import Recommendation from "@models/recommendation.model"
 import Restaurant from "@models/restaurant.model"
 import { asyncHandler } from "@utils/async-handler.util"
@@ -170,6 +171,14 @@ export const updateRestaurant = asyncHandler(async (req, res) => {
     await Location.deleteMany({ _id: { $in: restaurant.locations } })
     const savedLocations = await Location.insertMany(
       locations.map((location: object) => ({ ...location, restaurant: restaurant._id }))
+    )
+    const servedEverywhere = await Recommendation.find({
+      restaurant: restaurant._id,
+      locationsCriteria: LocationsCriteria.ALL_LOCATIONS
+    }).distinct("_id")
+    await Location.updateMany(
+      { restaurant: restaurant._id },
+      { $addToSet: { recommendations: { $each: servedEverywhere } } }
     )
     restaurant.locations = savedLocations.map(location => location._id)
   }
