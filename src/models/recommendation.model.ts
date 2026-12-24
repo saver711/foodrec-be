@@ -16,6 +16,7 @@ export interface IRecommendation extends Document {
   mealImages: string[]
   restaurant: mongoose.Types.ObjectId
   categories: mongoose.Types.ObjectId[]
+  dishes: mongoose.Types.ObjectId[]
   blogger: mongoose.Types.ObjectId
   locationsCriteria: LocationsCriteria
   locations: mongoose.Types.ObjectId[]
@@ -26,10 +27,11 @@ const RecommendationSchema = new Schema<IRecommendation>({
   rating: { type: Number, default: null },
   blogger: { type: Schema.Types.ObjectId, ref: "Blogger", required: true },
   restaurant: { type: Schema.Types.ObjectId, ref: "Restaurant", required: true },
-  mealName: { type: String, required: true, unique: true },
+  mealName: { type: String, required: true },
   mealDescription: { type: String },
   mealImages: [{ type: String, default: [] }],
   categories: [{ type: Schema.Types.ObjectId, ref: "Category", required: true }],
+  dishes: [{ type: Schema.Types.ObjectId, ref: "Dish" }],
   locationsCriteria: {
     type: String,
     enum: Object.values(LocationsCriteria),

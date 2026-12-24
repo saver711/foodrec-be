@@ -1,8 +1,8 @@
 import AppUser from "@models/app-user.model";
 import Blogger from "@models/blogger.model";
-import Category from "@models/category.model";
 import Recommendation from "@models/recommendation.model";
 import Restaurant from "@models/restaurant.model";
+import { buildMealSearchFilter, containsText } from "@utils/search.util";
 import mongoose from "mongoose";
 import {
   AssistantNavigation,
@@ -90,9 +90,6 @@ export const assistantTools: ToolDefinition[] = [
   },
 ];
 
-const escapeRegex = (text: string) =>
-  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
 const findMeals = (filter: mongoose.FilterQuery<unknown>) =>
   Recommendation.find(filter)
     .sort({ rating: -1 })
@@ -111,21 +108,12 @@ const findMeals = (filter: mongoose.FilterQuery<unknown>) =>
       })),
     );
 
-const searchMeals = async ({ query }: { query: string }) => {
-  const pattern = new RegExp(escapeRegex(query), "i");
-  const categories = await Category.find({ name: pattern }).select("_id");
-  return findMeals({
-    $or: [
-      { mealName: pattern },
-      { mealDescription: pattern },
-      { categories: { $in: categories } },
-    ],
-  });
-};
+const searchMeals = async ({ query }: { query: string }) =>
+  findMeals(await buildMealSearchFilter(containsText(query)));
 
 const searchRestaurants = async ({ query }: { query: string }) => {
   const restaurants = await Restaurant.find({
-    name: new RegExp(escapeRegex(query), "i"),
+    name: containsText(query),
   })
     .select("name")
     .limit(RESULTS_LIMIT);
@@ -136,7 +124,7 @@ const searchRestaurants = async ({ query }: { query: string }) => {
 };
 
 const searchBloggers = async ({ query }: { query: string }) => {
-  const pattern = new RegExp(escapeRegex(query), "i");
+  const pattern = containsText(query);
   const bloggers = await Blogger.find({
     $or: [{ name: pattern }, { bio: pattern }],
   })

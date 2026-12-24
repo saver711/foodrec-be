@@ -1,8 +1,18 @@
+import { ErrorCode } from "@models/api/error-code.enum"
 import Location from "@models/location.model"
+import Recommendation from "@models/recommendation.model"
 import { asyncHandler } from "@utils/async-handler.util"
 import { HttpError } from "@utils/http-error.util"
-import { getPagination, sortDirection, splitList } from "@utils/request.util"
-import { PipelineStage, PopulateOptions } from "mongoose"
+import {
+  getCappedPagination,
+  getCoordinates,
+  getPagination,
+  getSearchText,
+  sortDirection,
+  splitList
+} from "@utils/request.util"
+import { buildMealSearchFilter, startsWord } from "@utils/search.util"
+import { isValidObjectId, PipelineStage, PopulateOptions, Types } from "mongoose"
 
 const COLLECTION_BY_FIELD: Record<string, string> = { restaurant: "restaurants" }
 
@@ -107,6 +117,73 @@ export const getAllMapLocations = asyncHandler(async (req, res) => {
     pagination: { total, currentPage: page, pageSize: perPage, totalPages: Math.ceil(total / perPage) },
     message: "Map locations fetched successfully"
   })
+})
+
+export const getNearestLocations = asyncHandler(async (req, res) => {
+  const { dishId, restaurantId } = req.query
+  const meal = getSearchText(req.query.meal)
+  if (!meal && !dishId && !restaurantId) {
+    throw new HttpError(400, "meal, dishId or restaurantId is required", ErrorCode.MISSING_DATA)
+  }
+  if (restaurantId && !(typeof restaurantId === "string" && isValidObjectId(restaurantId))) throw new HttpError(400, `Invalid restaurantId: ${restaurantId}`)
+  const coordinates = getCoordinates(req.query)
+  const { page, perPage, skip } = getCappedPagination(req.query)
+
+  const filter: Record<string, unknown> = {}
+  if (restaurantId) filter.restaurant = new Types.ObjectId(restaurantId as string)
+  const mealFilter = {
+    ...(meal && (await buildMealSearchFilter(startsWord(meal)))),
+    ...(dishId && { dishes: String(dishId) })
+  }
+  if (meal || dishId) filter.recommendations = { $in: await Recommendation.find(mealFilter).distinct("_id") }
+
+  const [nearest, total] = await Promise.all([
+    Location.aggregate([
+      {
+        $geoNear: {
+          near: { type: "Point", coordinates },
+          distanceField: "distance",
+          query: filter
+        }
+      },
+      { $skip: skip },
+      { $limit: perPage },
+      { $project: { name: 1, address: 1, coordinates: 1, restaurant: 1, recommendations: 1, distance: 1 } }
+    ]),
+    Location.countDocuments(filter)
+  ])
+  const locations = await Location.populate(nearest, [
+    { path: "restaurant", select: "name logo" },
+    {
+      path: "recommendations",
+      match: mealFilter,
+      select: "mealName mealImages rating",
+      options: { sort: { rating: -1 } }
+    }
+  ])
+
+  res.json({
+    data: locations,
+    pagination: { total, currentPage: page, pageSize: perPage, totalPages: Math.ceil(total / perPage) },
+    message: "Nearest locations fetched successfully"
+  })
+})
+
+export const getLocationById = asyncHandler(async (req, res) => {
+  const location = await Location.findById(req.params.id).populate([
+    { path: "restaurant", select: "name logo" },
+    {
+      path: "recommendations",
+      select: "mealName mealImages rating blogger restaurant",
+      options: { sort: { rating: -1 } },
+      populate: [
+        { path: "blogger", select: "name" },
+        { path: "restaurant", select: "name" }
+      ]
+    }
+  ])
+  if (!location) throw new HttpError(404, "Location not found", ErrorCode.LOCATION_NOT_FOUND)
+  res.json({ data: location, message: "Location fetched successfully" })
 })
 
 export const getLocationsByRestaurantId = asyncHandler(async (req, res) => {
